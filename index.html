@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-riRrChXcQtYbvDLBwBeogu5hJlkS6IZ+RnpP9Kr/02o='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/WIEn8GECU1d7c0pCNYFenjttozxEZFWsBtUHzvK3JA='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#153348">
-<title>Passwort-Tresor V2.2</title>
+<title>Passwort-Tresor V2.2.1</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#edf2f6;color:#183044;font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -84,7 +84,7 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
 </head>
 <body>
 <header>
- <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.2 · lokal · ohne Server</small></div>
+ <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.2.1 · lokal · ohne Server</small></div>
  <div class="head-actions">
   <span id="saveState" role="status">Gesperrt</span>
   <button id="saveNow" hidden>Speichern</button>
@@ -288,11 +288,11 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
  <div class="actions"><button id="settingsClose">Zurück zum Tresor</button></div>
 </section>
 
-<footer>Passwort-Tresor 2.2 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
+<footer>Passwort-Tresor 2.2.1 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
 <script>'use strict';
 (() => {
 // ================= Grundeinstellungen =================
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const FORMAT = 'Passwort-Tresor';
 const FORMAT_VERSION = 3;
 const ITER = 1000000;              // PBKDF2-Runden für neue Tresore
@@ -787,29 +787,7 @@ async function saveAs() {
   if (!done) {
     if (IS_MOBILE) {
       const name = 'Passwort-Tresor_Handy_' + stamp() + '.json';
-      let how = 'download', note = '';
-      // 1. Versuch: Speichern-Dialog von Android → neue Datei direkt im OneDrive-Ordner (überschreibt nie die Tresordatei)
-      if (RAW_SAVE_PICKER && !mobilePickerOff()) {
-        try {
-          const fh = await window.showSaveFilePicker({ suggestedName: name, types: FILE_TYPES, id: 'tresor-handy' });
-          if (!HANDY_RE.test(fh.name)) throw Object.assign(new Error('Bitte den vorgeschlagenen Dateinamen „Passwort-Tresor_Handy_…“ behalten, sonst erkennt der PC die Datei nicht.'), { keepMode: true });
-          const w = await fh.createWritable(); await w.write(raw); await w.close();
-          let ok = true;
-          try { ok = (await (await fh.getFile()).text()) === raw; } catch {}
-          if (!ok) throw new Error('Datei wurde nicht vollständig gespeichert.');
-          how = 'picker';
-        } catch (e) {
-          if (e.name === 'AbortError') return false;
-          if (!e.keepMode) setMobilePickerOff(true);
-          note = 'Direktes Speichern ging nicht (' + errText(e) + ').' + (e.keepMode ? '' : ' Ab jetzt wird das Teilen-Menü verwendet.') + '\n\n';
-        }
-      }
-      if (how === 'picker') {
-        S.diskRaw = raw; markClean(rev);
-        S.savedNote = 'In OneDrive gespeichert ✓';
-        updateHeader();
-        return true;
-      }
+      let how = 'download';
       try {
         const file = new File([raw], name, { type: 'application/json' });
         if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Passwort-Tresor' }); how = 'share'; }
@@ -817,8 +795,9 @@ async function saveAs() {
       if (how === 'download') download(raw, name);
       S.diskRaw = raw;
       markClean(rev);
+      S.savedNote = how === 'share' ? 'Geteilt – in OneDrive hochladen' : 'In „Downloads“ gespeichert';
       updateHeader();
-      alert(note + (how === 'share' ? 'Gespeichert als „' + name + '“.\n\nWähle im Teilen-Menü die OneDrive-App und lade die Datei in den Ordner, in dem auch deine Tresordatei liegt.' : 'Gespeichert als „' + name + '“ im Ordner „Downloads“.\n\nLade diese Datei mit der OneDrive-App in den Ordner, in dem auch deine Tresordatei liegt.') + '\n\nDer PC übernimmt die Änderungen dann automatisch. Bis dahin siehst du sie am Handy erst wieder, wenn der PC sie übernommen hat.');
+      alert((how === 'share' ? 'Gespeichert als „' + name + '“.\n\nWähle im Teilen-Menü die OneDrive-App und lade die Datei in den Ordner, in dem auch deine Tresordatei liegt.' : 'Gespeichert als „' + name + '“ im Ordner „Downloads“.\n\nLade diese Datei mit der OneDrive-App in den Ordner, in dem auch deine Tresordatei liegt.') + '\n\nDer PC übernimmt die Änderungen dann automatisch. Bis dahin siehst du sie am Handy erst wieder, wenn der PC sie übernommen hat.');
       return true;
     }
     download(raw, S.fileName || 'Passwort-Tresor.json');
@@ -1040,7 +1019,7 @@ async function startScreen(message = '') {
   setMsg('startMsg', message, /gesperrt/i.test(message));
   $('modeHint').textContent = canDirect()
     ? 'Am PC: Wähle deine Tresordatei im OneDrive-Ordner. Änderungen werden direkt in die Datei gespeichert.'
-    : IS_MOBILE ? 'Am Handy: Öffne die Tresordatei aus deinem OneDrive. „Speichern“ legt eine Handy-Datei an – wähle dafür denselben OneDrive-Ordner. Der PC übernimmt sie automatisch.'
+    : IS_MOBILE ? 'Am Handy: Öffne die Tresordatei aus deinem OneDrive. „Speichern“ öffnet das Teilen-Menü: OneDrive-App wählen und die Handy-Datei in den Ordner der Tresordatei hochladen. Der PC übernimmt sie automatisch.'
     : 'In diesem Browser kann die Datei nur gelesen werden. Änderungen speicherst du über „Speichern“ als neue Datei und ersetzt damit die alte im OneDrive. Am bequemsten änderst du am PC mit Edge oder Chrome.';
   $('recentWrap').hidden = true;
   updateHeader();
@@ -1335,7 +1314,7 @@ $('settingsBtn').onclick = () => {
     : IS_MOBILE ? 'Datei: ' + (S.fileName || '–') + ' – am Handy nur geöffnet. „Speichern“ erzeugt eine Handy-Datei, die du in den OneDrive-Ordner lädst. Der PC übernimmt sie automatisch.'
     : 'Datei: ' + (S.fileName || '–') + ' – nur geöffnet, nicht verbunden. Speichern erzeugt eine neue Datei zum Herunterladen, mit der du die alte im OneDrive ersetzt.';
   $('sSaveAs').textContent = canDirect() ? 'Speichern unter …' : 'Datei herunterladen';
-  $('sRetryDirect').hidden = !((FS_API && directDisabled()) || (IS_MOBILE && RAW_SAVE_PICKER && mobilePickerOff()));
+  $('sRetryDirect').hidden = !(FS_API && directDisabled());
   $('sLock').value = String(lockMinutes());
   setMsg('settingsMsg', S.saveError ? 'Letzter Speicherfehler: ' + S.saveError : '');
   setMsg('mergeMsg', '');
