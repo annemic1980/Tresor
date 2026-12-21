@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g7PiPuKbWesTK5qeE0u95uxHVYifVJnGvPDveR2QKDU='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/QcSPT2gewMp74JBbD+94eivWU4thub5DzZJQPfx/18='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#153348">
-<title>Passwort-Tresor V2.0.3</title>
+<title>Passwort-Tresor V2.1</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#edf2f6;color:#183044;font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -84,7 +84,7 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
 </head>
 <body>
 <header>
- <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.0.3 · lokal · ohne Server</small></div>
+ <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.1 · lokal · ohne Server</small></div>
  <div class="head-actions">
   <span id="saveState" role="status">Gesperrt</span>
   <button id="saveNow" hidden>Speichern</button>
@@ -253,6 +253,13 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
  </div>
  <p class="hint">OneDrive hebt frühere Versionen der Datei automatisch eine Zeit lang auf (Rechtsklick auf die Datei → Versionsverlauf). Eine zusätzliche Sicherungskopie auf einem USB-Stick ab und zu ist trotzdem sinnvoll.</p>
 
+ <div id="inboxSection" hidden>
+  <h3>Änderungen vom Handy automatisch übernehmen</h3>
+  <p class="hint">Am Handy erzeugt „Speichern“ eine Datei „Passwort-Tresor_Handy_….json“, die du in deinen OneDrive-Ordner lädst. Verbinde hier denselben Ordner: Der PC übernimmt solche Dateien dann automatisch in den Tresor und löscht sie danach.</p>
+  <p id="inboxInfo"></p>
+  <div class="actions"><button id="sInbox" class="primary">OneDrive-Ordner verbinden</button><button id="sInboxOff" hidden>Trennen</button></div>
+ </div>
+
  <h3>Andere Tresordatei zusammenführen</h3>
  <p class="hint">Übernimmt neuere Einträge aus einer anderen Datei, z. B. eine am Handy geänderte Kopie oder ein altes Backup aus Version 1.x. Bestehende Einträge werden nur ersetzt, wenn sie in der anderen Datei neuer sind.</p>
  <form id="mergeForm" autocomplete="off">
@@ -281,11 +288,11 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
  <div class="actions"><button id="settingsClose">Zurück zum Tresor</button></div>
 </section>
 
-<footer>Passwort-Tresor 2.0.3 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
+<footer>Passwort-Tresor 2.1 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
 <script>'use strict';
 (() => {
 // ================= Grundeinstellungen =================
-const APP_VERSION = '2.0.3';
+const APP_VERSION = '2.1.0';
 const FORMAT = 'Passwort-Tresor';
 const FORMAT_VERSION = 3;
 const ITER = 1000000;              // PBKDF2-Runden für neue Tresore
@@ -532,7 +539,8 @@ const S = {
   unlocked: false, key: null, saltB64: null, iterations: ITER, vault: null,
   handle: null, fileName: '', diskRaw: null,      // zuletzt gelesener/geschriebener Dateiinhalt
   pendingRaw: null, saveError: '',                // verschlüsselter Schnappschuss ungespeicherter Änderungen
-  dirty: false, rev: 0,                           // Änderungen noch nicht in der Datei / Änderungszähler
+  dirty: false, rev: 0, inbox: null,           // inbox: verbundener OneDrive-Ordner (PC) für Handy-Dateien
+                            // Änderungen noch nicht in der Datei / Änderungszähler
   root: ROOTS[0], cat: null, onlyFav: false, selectedId: null, editingId: null, deleteId: null,
   lastActivity: 0, hiddenAt: 0, openSource: null  // {raw, handle, name} der gewählten Datei vor dem Entsperren
 };
@@ -688,12 +696,50 @@ async function syncWithDisk() {
   S.diskRaw = raw;
   markClean(rev);
 }
+const HANDY_RE = /^Passwort-Tresor_Handy.*\.json$/i;
+function stamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); }
+async function inboxGranted() {
+  const dir = S.inbox;
+  if (!dir) return false;
+  try { return typeof dir.queryPermission !== 'function' || (await dir.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch { return false; }
+}
+// Handy-Dateien im verbundenen OneDrive-Ordner einlesen, in den Tresor übernehmen, danach löschen
+async function processInbox() {
+  if (!S.unlocked || !S.handle || !(await inboxGranted())) return;
+  const done = [], skipped = [];
+  let added = 0, updated = 0;
+  for await (const [name, fh] of S.inbox.entries()) {
+    if (fh.kind !== 'file' || !HANDY_RE.test(name)) continue;
+    try {
+      const f = await fh.getFile();
+      if (f.size > MAX_FILE) { skipped.push(name); continue; }
+      const env = parseEnvelope(await f.text());
+      if (env.legacy || env.saltB64 !== S.saltB64 || env.iterations !== S.iterations) { skipped.push(name); continue; }
+      const v = await decryptWithKey(env, S.key);
+      if (!S.unlocked) return;
+      const r = mergeVaults(S.vault, v);
+      S.vault = r.vault; added += r.added; updated += r.updated;
+      done.push(name);
+    } catch { skipped.push(name); }
+  }
+  S.inboxSkipped = skipped;
+  if (!done.length) return;
+  S.rev++; S.dirty = true;
+  await syncWithDisk();
+  if (S.dirty) return;                       // nicht geschrieben → Handy-Dateien behalten
+  for (const n of done) { try { await S.inbox.removeEntry(n); } catch {} }
+  refreshOpenViews();
+  const msg = 'Vom Handy übernommen: ' + added + ' neue, ' + updated + ' geänderte Einträge.';
+  S.inboxNote = msg;
+  if (!$('appView').hidden) flash(msg);
+}
 async function saveToHandle() {
   if (!S.unlocked || !S.handle) return;
   saving = true; updateHeader();
   try {
     let guard = 0;
     do { await syncWithDisk(); } while (S.unlocked && S.dirty && ++guard < 3);
+    await processInbox();
     S.saveError = '';
   } catch (e) {
     if (S.unlocked) {
@@ -735,6 +781,20 @@ async function saveAs() {
     }
   }
   if (!done) {
+    if (IS_MOBILE) {
+      const name = 'Passwort-Tresor_Handy_' + stamp() + '.json';
+      let how = 'download';
+      try {
+        const file = new File([raw], name, { type: 'application/json' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Passwort-Tresor' }); how = 'share'; }
+      } catch (e) { if (e.name === 'AbortError') return false; }
+      if (how === 'download') download(raw, name);
+      S.diskRaw = raw;
+      markClean(rev);
+      updateHeader();
+      alert((how === 'share' ? 'Gespeichert als „' + name + '“.\n\nWähle im Teilen-Menü die OneDrive-App und lade die Datei in den Ordner, in dem auch deine Tresordatei liegt.' : 'Gespeichert als „' + name + '“ im Ordner „Downloads“.\n\nLade diese Datei mit der OneDrive-App in den Ordner, in dem auch deine Tresordatei liegt.') + '\n\nDer PC übernimmt die Änderungen dann automatisch. Bis dahin siehst du sie am Handy erst wieder, wenn der PC sie übernommen hat.');
+      return true;
+    }
     download(raw, S.fileName || 'Passwort-Tresor.json');
     S.diskRaw = raw;
   }
@@ -920,7 +980,7 @@ function lock(reason) {
     seal(k, salt, it, v).then(raw => { S.pendingRaw = raw; updateHeader(); }).catch(() => {});
   }
   Object.assign(S, { unlocked: false, key: null, vault: null, selectedId: null, editingId: null, deleteId: null, openSource: null, dirty: false, saveError: '' });
-  importRows = null;
+  importRows = null; S.inboxNote = ''; S.inboxSkipped = [];
   for (const id of ['editForm', 'changeForm', 'mergeForm', 'importForm', 'unlockForm', 'createForm']) $(id).reset();
   for (const id of ['entries', 'cats', 'trashRows', 'auditRows', 'auditStats']) $(id).replaceChildren();
   for (const id of ['dName', 'dUser', 'dPass', 'dAddr', 'dNote', 'dCat', 'dChanged', 'delName', 'listTitle', 'listCount', 'fileInfo', 'copyMsg', 'importMsg', 'mergeMsg', 'settingsMsg']) $(id).textContent = '';
@@ -954,6 +1014,7 @@ async function startScreen(message = '') {
   setMsg('startMsg', message, /gesperrt/i.test(message));
   $('modeHint').textContent = canDirect()
     ? 'Am PC: Wähle deine Tresordatei im OneDrive-Ordner. Änderungen werden direkt in die Datei gespeichert.'
+    : IS_MOBILE ? 'Am Handy: Öffne die Tresordatei aus deinem OneDrive. Änderungen speicherst du über „Speichern“ als Handy-Datei und lädst sie in denselben OneDrive-Ordner. Der PC übernimmt sie automatisch.'
     : 'In diesem Browser kann die Datei nur gelesen werden. Änderungen speicherst du über „Speichern“ als neue Datei und ersetzt damit die alte im OneDrive. Am bequemsten änderst du am PC mit Edge oder Chrome.';
   $('recentWrap').hidden = true;
   updateHeader();
@@ -1035,7 +1096,12 @@ $('unlockForm').onsubmit = async ev => {
       const pending = S.pendingRaw;
       Object.assign(S, { key, saltB64: env.saltB64, iterations: env.iterations, vault, handle, fileName: src.name, diskRaw: src.raw, pendingRaw: null });
       if (src.handle) await idbSet('last', src.handle);
+      if (handle && !S.inbox) S.inbox = await idbGet('inbox');
+      if (handle && S.inbox && typeof S.inbox.queryPermission === 'function') {
+        try { if ((await S.inbox.queryPermission({ mode: 'readwrite' })) !== 'granted') await S.inbox.requestPermission({ mode: 'readwrite' }); } catch {}
+      }
       enterApp();
+      if (S.handle && S.inbox) queueSave();
       if (pending) {
         // Ungespeicherte Änderungen aus der letzten Sitzung übernehmen
         try {
@@ -1218,9 +1284,29 @@ $('importApply').onclick = () => {
 };
 
 // Einstellungen
+function renderInbox() {
+  $('inboxSection').hidden = !S.handle;
+  $('inboxInfo').textContent = S.inbox
+    ? 'Verbunden mit Ordner „' + S.inbox.name + '“. Handy-Dateien werden alle 20 Sekunden übernommen.' + (S.inboxNote ? ' ' + S.inboxNote : '') + (S.inboxSkipped && S.inboxSkipped.length ? ' Nicht übernommen (anderes Masterpasswort oder beschädigt): ' + S.inboxSkipped.join(', ') + ' – bitte über „Zusammenführen“.' : '')
+    : 'Noch kein Ordner verbunden.';
+  $('sInbox').textContent = S.inbox ? 'Anderen Ordner wählen' : 'OneDrive-Ordner verbinden';
+  $('sInboxOff').hidden = !S.inbox;
+}
+$('sInbox').onclick = async () => {
+  try {
+    const dir = await window.showDirectoryPicker({ id: 'tresor-ordner', mode: 'readwrite' });
+    S.inbox = dir; await idbSet('inbox', dir);
+    renderInbox();
+    setMsg('settingsMsg', 'Ordner verbunden. Handy-Dateien werden ab jetzt automatisch übernommen.', true);
+    await queueSave(); renderInbox();
+  } catch (e) { if (e.name !== 'AbortError') setMsg('settingsMsg', 'Ordner konnte nicht verbunden werden: ' + errText(e)); }
+};
+$('sInboxOff').onclick = async () => { S.inbox = null; S.inboxNote = ''; await idbSet('inbox', null); renderInbox(); };
 $('settingsBtn').onclick = () => {
+  renderInbox();
   $('fileInfo').textContent = S.handle
     ? 'Datei: ' + S.fileName + ' – Änderungen werden direkt gespeichert. Liegt sie im OneDrive-Ordner, gleicht OneDrive sie mit deinen anderen Geräten ab.'
+    : IS_MOBILE ? 'Datei: ' + (S.fileName || '–') + ' – am Handy nur geöffnet. „Speichern“ erzeugt eine Handy-Datei, die du in den OneDrive-Ordner lädst. Der PC übernimmt sie automatisch.'
     : 'Datei: ' + (S.fileName || '–') + ' – nur geöffnet, nicht verbunden. Speichern erzeugt eine neue Datei zum Herunterladen, mit der du die alte im OneDrive ersetzt.';
   $('sSaveAs').textContent = canDirect() ? 'Speichern unter …' : 'Datei herunterladen';
   $('sRetryDirect').hidden = !(FS_API && directDisabled());
