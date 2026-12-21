@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9lKZ1J49mr7gqVabO9dTBBXv3jyV5DLDEC0bUpcccXE='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-4qM7ICz3fOT4rw9q6rOM+8H1Jne3N+fYKWlHhQuec6Q='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#153348">
-<title>Passwort-Tresor V2.0</title>
+<title>Passwort-Tresor V2.0.1</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#edf2f6;color:#183044;font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -84,7 +84,7 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
 </head>
 <body>
 <header>
- <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.0 · lokal · ohne Server</small></div>
+ <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.0.1 · lokal · ohne Server</small></div>
  <div class="head-actions">
   <span id="saveState" role="status">Gesperrt</span>
   <button id="saveNow" hidden>Speichern</button>
@@ -249,6 +249,7 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
   <button id="sSave" class="primary">Jetzt speichern</button>
   <button id="sSaveAs">Speichern unter …</button>
   <button id="sBackup">Sicherungskopie herunterladen</button>
+  <button id="sRetryDirect" hidden>Direktes Speichern wieder versuchen</button>
  </div>
  <p class="hint">OneDrive hebt frühere Versionen der Datei automatisch eine Zeit lang auf (Rechtsklick auf die Datei → Versionsverlauf). Eine zusätzliche Sicherungskopie auf einem USB-Stick ab und zu ist trotzdem sinnvoll.</p>
 
@@ -280,11 +281,11 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
  <div class="actions"><button id="settingsClose">Zurück zum Tresor</button></div>
 </section>
 
-<footer>Passwort-Tresor 2.0 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
+<footer>Passwort-Tresor 2.0.1 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
 <script>'use strict';
 (() => {
 // ================= Grundeinstellungen =================
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const FORMAT = 'Passwort-Tresor';
 const FORMAT_VERSION = 3;
 const ITER = 1000000;              // PBKDF2-Runden für neue Tresore
@@ -531,8 +532,25 @@ async function idbGet(k) { try { const db = await idb(); return await new Promis
 const FILE_TYPES = [{ description: 'Passwort-Tresor', accept: { 'application/json': ['.json'] } }];
 async function ensureWrite(handle) {
   const opts = { mode: 'readwrite' };
+  if (typeof handle.queryPermission !== 'function') return true;
   if (await handle.queryPermission(opts) === 'granted') return true;
+  if (typeof handle.requestPermission !== 'function') return false;
   return (await handle.requestPermission(opts)) === 'granted';
+}
+// Manche Geräte (v. a. Handys mit OneDrive-App) erlauben kein direktes Schreiben → auf Herunterladen umstellen
+const NODIRECT_KEY = 'pw-tresor-v2-nodirect';
+function directDisabled() { try { return localStorage.getItem(NODIRECT_KEY) === '1'; } catch { return false; } }
+function setDirectDisabled(on) { try { on ? localStorage.setItem(NODIRECT_KEY, '1') : localStorage.removeItem(NODIRECT_KEY); } catch {} }
+const canDirect = () => FS_API && !directDisabled();
+function isDeviceError(e) {
+  return (typeof DOMException !== 'undefined' && e instanceof DOMException && e.name !== 'AbortError') || e instanceof TypeError || /Schreibberechtigung/.test((e && e.message) || '');
+}
+function errText(e) { return e ? ((e.name && e.name !== 'Error' ? e.name + ': ' : '') + (e.message || '')) : 'unbekannt'; }
+function switchToDownloadMode(e) {
+  S.handle = null; S.saveError = ''; S.dirty = true;
+  setDirectDisabled(true);
+  updateHeader();
+  alert('Auf diesem Gerät kann der Tresor nicht direkt in die Datei speichern (' + errText(e) + ').\n\nDeine Änderungen sind NICHT verloren. Tippe oben auf „Speichern“: Die Tresordatei wird heruntergeladen. Ersetze damit die alte Datei im OneDrive (z. B. in der OneDrive-App über „Hochladen“). Am bequemsten änderst du am PC.');
 }
 
 // ================= Ansichten =================
@@ -657,8 +675,11 @@ async function saveToHandle() {
     S.saveError = '';
   } catch (e) {
     if (S.unlocked) {
-      S.saveError = e.message || 'Unbekannter Fehler';
-      setMsg('settingsMsg', 'Speichern fehlgeschlagen: ' + S.saveError);
+      if (isDeviceError(e)) { saving = false; switchToDownloadMode(e); }
+      else {
+        S.saveError = e.message || 'Unbekannter Fehler';
+        setMsg('settingsMsg', 'Speichern fehlgeschlagen: ' + S.saveError);
+      }
     }
   } finally { saving = false; updateHeader(); }
 }
@@ -677,14 +698,21 @@ function download(raw, name) {
 async function saveAs() {
   const rev = S.rev;
   const raw = await seal(S.key, S.saltB64, S.iterations, S.vault);
-  if (FS_API) {
-    let h;
-    try { h = await window.showSaveFilePicker({ suggestedName: S.fileName || 'Passwort-Tresor.json', types: FILE_TYPES }); }
-    catch (e) { if (e.name === 'AbortError') return false; throw e; }
-    const w = await h.createWritable(); await w.write(raw); await w.close();
-    S.handle = h; S.fileName = h.name; S.diskRaw = raw; S.saveError = '';
-    await idbSet('last', h);
-  } else {
+  let done = false;
+  if (canDirect()) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: S.fileName || 'Passwort-Tresor.json', types: FILE_TYPES });
+      const w = await h.createWritable(); await w.write(raw); await w.close();
+      S.handle = h; S.fileName = h.name; S.diskRaw = raw; S.saveError = '';
+      await idbSet('last', h);
+      done = true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+      if (!isDeviceError(e)) throw e;
+      setDirectDisabled(true);
+    }
+  }
+  if (!done) {
     download(raw, S.fileName || 'Passwort-Tresor.json');
     S.diskRaw = raw;
   }
@@ -902,7 +930,7 @@ async function startScreen(message = '') {
   $('unlockForm').hidden = true; $('createForm').hidden = true;
   $('startButtons').hidden = false;
   setMsg('startMsg', message, /gesperrt/i.test(message));
-  $('modeHint').textContent = FS_API
+  $('modeHint').textContent = canDirect()
     ? 'Am PC: Wähle deine Tresordatei im OneDrive-Ordner. Änderungen werden direkt in die Datei gespeichert.'
     : 'In diesem Browser kann die Datei nur gelesen werden. Änderungen speicherst du über „Speichern“ als neue Datei und ersetzt damit die alte im OneDrive. Am bequemsten änderst du am PC mit Edge oder Chrome.';
   $('recentWrap').hidden = true;
@@ -968,7 +996,8 @@ $('unlockForm').onsubmit = async ev => {
   setMsg('startMsg', 'Wird entschlüsselt …', true);
   try {
     const src = S.openSource;
-    if (src.handle && !(await ensureWrite(src.handle))) throw new Error('Ohne Schreibberechtigung können Änderungen nicht gespeichert werden.');
+    let handle = canDirect() ? src.handle : null;
+    if (handle) { try { if (!(await ensureWrite(handle))) handle = null; } catch { handle = null; } }
     const { env, key, vault } = await openRaw(src.raw, password);
     if (env.legacy) {
       // Altes Format: mit neuem Salz und stärkerer Ableitung neu verschlüsseln, nie die alte Datei überschreiben
@@ -982,7 +1011,7 @@ $('unlockForm').onsubmit = async ev => {
       alert('Backup aus Version 1.x übernommen (' + activeEntries().length + ' Einträge).\n\nBitte jetzt über „Speichern“ als NEUE Tresordatei in deinem OneDrive-Ordner ablegen.' + (r.ok ? '' : '\n\nDein bisheriges Masterpasswort ist für die neue Version zu schwach. Bitte danach in den Einstellungen ändern.'));
     } else {
       const pending = S.pendingRaw;
-      Object.assign(S, { key, saltB64: env.saltB64, iterations: env.iterations, vault, handle: src.handle, fileName: src.name, diskRaw: src.raw, pendingRaw: null });
+      Object.assign(S, { key, saltB64: env.saltB64, iterations: env.iterations, vault, handle, fileName: src.name, diskRaw: src.raw, pendingRaw: null });
       if (src.handle) await idbSet('last', src.handle);
       enterApp();
       if (pending) {
@@ -1029,9 +1058,9 @@ $('createForm').onsubmit = async ev => {
   $('createSubmit').disabled = true;
   try {
     let handle = null;
-    if (FS_API) {
+    if (canDirect()) {
       try { handle = await window.showSaveFilePicker({ suggestedName: 'Passwort-Tresor.json', types: FILE_TYPES }); }
-      catch (e) { if (e.name === 'AbortError') { setMsg('startMsg', 'Bitte einen Speicherort wählen (am besten deinen OneDrive-Ordner).'); return; } throw e; }
+      catch (e) { if (e.name === 'AbortError') { setMsg('startMsg', 'Bitte einen Speicherort wählen (am besten deinen OneDrive-Ordner).'); return; } if (!isDeviceError(e)) throw e; setDirectDisabled(true); }
     }
     setMsg('startMsg', 'Tresor wird angelegt …', true);
     const salt = random(16);
@@ -1039,9 +1068,11 @@ $('createForm').onsubmit = async ev => {
     Object.assign(S, { key, saltB64: b64(salt), iterations: ITER, vault: emptyVault(), handle: null, fileName: handle ? handle.name : 'Passwort-Tresor.json', diskRaw: null, pendingRaw: null, dirty: false });
     const raw = await seal(S.key, S.saltB64, S.iterations, S.vault);
     if (handle) {
-      const w = await handle.createWritable(); await w.write(raw); await w.close();
-      S.handle = handle; S.diskRaw = raw;
-      await idbSet('last', handle);
+      try {
+        const w = await handle.createWritable(); await w.write(raw); await w.close();
+        S.handle = handle; S.diskRaw = raw;
+        await idbSet('last', handle);
+      } catch (e) { if (!isDeviceError(e)) throw e; setDirectDisabled(true); handle = null; }
     }
     $('createForm').reset(); updCreate();
     enterApp();
@@ -1169,7 +1200,8 @@ $('settingsBtn').onclick = () => {
   $('fileInfo').textContent = S.handle
     ? 'Datei: ' + S.fileName + ' – Änderungen werden direkt gespeichert. Liegt sie im OneDrive-Ordner, gleicht OneDrive sie mit deinen anderen Geräten ab.'
     : 'Datei: ' + (S.fileName || '–') + ' – nur geöffnet, nicht verbunden. Speichern erzeugt eine neue Datei zum Herunterladen, mit der du die alte im OneDrive ersetzt.';
-  $('sSaveAs').textContent = FS_API ? 'Speichern unter …' : 'Datei herunterladen';
+  $('sSaveAs').textContent = canDirect() ? 'Speichern unter …' : 'Datei herunterladen';
+  $('sRetryDirect').hidden = !(FS_API && directDisabled());
   $('sLock').value = String(lockMinutes());
   setMsg('settingsMsg', S.saveError ? 'Letzter Speicherfehler: ' + S.saveError : '');
   setMsg('mergeMsg', '');
@@ -1184,6 +1216,7 @@ $('sBackup').onclick = async () => {
   download(raw, 'Passwort-Tresor_Sicherung_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '.json');
   setMsg('settingsMsg', 'Sicherungskopie heruntergeladen (verschlüsselt mit dem aktuellen Masterpasswort).', true);
 };
+$('sRetryDirect').onclick = () => { setDirectDisabled(false); $('sRetryDirect').hidden = true; setMsg('settingsMsg', 'Beim nächsten Öffnen der Tresordatei wird direktes Speichern wieder versucht.', true); };
 $('sLock').onchange = () => { try { localStorage.setItem('pw-tresor-v2-lock', $('sLock').value); } catch {} };
 $('mergeForm').onsubmit = async ev => {
   ev.preventDefault();
