@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-4qM7ICz3fOT4rw9q6rOM+8H1Jne3N+fYKWlHhQuec6Q='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g7PiPuKbWesTK5qeE0u95uxHVYifVJnGvPDveR2QKDU='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#153348">
-<title>Passwort-Tresor V2.0.1</title>
+<title>Passwort-Tresor V2.0.3</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#edf2f6;color:#183044;font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -84,7 +84,7 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
 </head>
 <body>
 <header>
- <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.0.1 · lokal · ohne Server</small></div>
+ <div><h1>🔐 Passwort-Tresor</h1><small>Version 2.0.3 · lokal · ohne Server</small></div>
  <div class="head-actions">
   <span id="saveState" role="status">Gesperrt</span>
   <button id="saveNow" hidden>Speichern</button>
@@ -281,11 +281,11 @@ footer{padding:16px;text-align:center;color:#526877;font-size:13px}
  <div class="actions"><button id="settingsClose">Zurück zum Tresor</button></div>
 </section>
 
-<footer>Passwort-Tresor 2.0.1 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
+<footer>Passwort-Tresor 2.0.3 · Daten bleiben verschlüsselt in deiner Datei · Kein Server, keine Internetverbindung</footer>
 <script>'use strict';
 (() => {
 // ================= Grundeinstellungen =================
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.3';
 const FORMAT = 'Passwort-Tresor';
 const FORMAT_VERSION = 3;
 const ITER = 1000000;              // PBKDF2-Runden für neue Tresore
@@ -303,11 +303,13 @@ const DEFAULT_CATS = {
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 const $ = id => document.getElementById(id);
-const FS_API = typeof window.showOpenFilePicker === 'function' && typeof window.showSaveFilePicker === 'function';
+// Am Handy nie direkt in die Datei schreiben: Android/OneDrive kann die Datei dabei beschädigen
+const IS_MOBILE = !!(navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+const FS_API = !IS_MOBILE && typeof window.showOpenFilePicker === 'function' && typeof window.showSaveFilePicker === 'function';
 
 // ================= Hilfsfunktionen =================
 const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); };
-const un64 = s => { if (typeof s !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new Error('Ungültige Kodierung'); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+const un64 = s => { if (typeof s !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new Error('Ungültige Kodierung'); let bin; try { bin = atob(s); } catch { throw new Error('Tresordatei ist beschädigt (ungültige Kodierung).'); } return Uint8Array.from(bin, c => c.charCodeAt(0)); };
 const random = n => crypto.getRandomValues(new Uint8Array(n));
 const nowIso = () => new Date().toISOString();
 const validDate = x => typeof x === 'string' && x.length <= 40 && Number.isFinite(Date.parse(x));
@@ -345,10 +347,30 @@ async function seal(key, saltB64, iterations, vault) {
   return JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, app: APP_VERSION, kdf: 'PBKDF2-SHA256', iterations, cipher: 'AES-256-GCM', salt: saltB64, iv: b64(iv), ciphertext: b64(ct) }, null, 1);
 }
 
+// Rettung: Datei enthält vorne eine vollständige Tresordatei, dahinter Reste (z. B. nach fehlerhaftem Überschreiben).
+// Sicher, weil AES-GCM jede Veränderung des Inhalts beim Entschlüsseln erkennt.
+function firstJsonObject(t) {
+  if (t[0] !== '{') return undefined;
+  let depth = 0, str = false, esc = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) {
+      try { const o = JSON.parse(t.slice(0, i + 1)); return o && typeof o === 'object' && typeof o.format === 'string' ? o : undefined; } catch { return undefined; }
+    }
+  }
+  return undefined;
+}
 function parseEnvelope(raw) {
   if (typeof raw !== 'string' || raw.length > MAX_FILE) throw new Error('Datei ist zu groß oder ungültig.');
   let e;
-  try { e = JSON.parse(raw); } catch { throw new Error('Das ist keine Tresordatei.'); }
+  const t = raw.replace(/^\ufeff/, '').trim();
+  if (!t) throw new Error('Die Datei ist leer (0 Byte). Sie wurde vermutlich beim Speichern beschädigt. Stell im OneDrive über den Versionsverlauf die vorige Version wieder her.');
+  if (t[0] === '<') throw new Error('Das ist eine Webseite (HTML-Datei), keine Tresordatei. Bitte die Datei „Passwort-Tresor.json“ wählen.');
+  try { e = JSON.parse(t); } catch { e = firstJsonObject(t); }
+  if (e === undefined) { throw new Error(t[0] === '{' ? 'Die Tresordatei ist unvollständig oder beschädigt (' + raw.length + ' Zeichen). Stell im OneDrive über den Versionsverlauf die vorige Version wieder her.' : 'Das ist keine Tresordatei (die Datei enthält etwas anderes).'); }
   if (!e || typeof e !== 'object') throw new Error('Das ist keine Tresordatei.');
   if (e.format === FORMAT && e.version === FORMAT_VERSION) {
     if (e.kdf !== 'PBKDF2-SHA256' || e.cipher !== 'AES-256-GCM' || !Number.isSafeInteger(e.iterations) || e.iterations < MIN_ITER || e.iterations > MAX_ITER) throw new Error('Unbekannte Verschlüsselungseinstellungen.');
